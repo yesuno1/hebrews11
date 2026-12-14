@@ -52,7 +52,14 @@
 </head>
 <body>
     <div id="login-overlay" style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:9999; display:flex; justify-content:center; align-items:center;">
-       <div style="background:white; padding:40px; border-radius:10px; text-align:center; box-shadow: 0 10px 25px rgba(0,0,0,0.5); width: min(360px, 85vw); box-sizing: border-box;">
+       <div id="gh-panel" style="display:none; background:white; padding:36px; border-radius:10px; text-align:left; box-shadow: 0 10px 25px rgba(0,0,0,0.5); width: min(460px, 90vw); box-sizing: border-box;">
+           <h2 style="margin-top: 0; color: #465414; text-align:center;">관리자 로그인</h2>
+           <p style="font-size:14px; color:#555; line-height:1.6; margin:0 0 6px;">GitHub에서 만든 <b>관리자 열쇠(토큰)</b>를 붙여 넣으세요. 이 컴퓨터에 기억되므로 처음 한 번만 넣으면 돼요.</p>
+           <input type="password" id="gh-token" autocomplete="off" style="font-size:16px; padding:10px; margin:12px 0; width: 100%; box-sizing: border-box; border: 2px solid #ccc; border-radius: 5px; outline: none;" placeholder="github_pat_로 시작하는 열쇠" onkeypress="if(event.key === 'Enter') ghLogin()">
+           <button onclick="ghLogin()" style="width: 100%; font-size: 18px; padding: 12px; background: #465414; color: white; border: none; border-radius: 5px; cursor: pointer;">로그인</button>
+           <p id="gh-error" style="color: #c0392b; margin: 14px 0 0; display: none; font-weight: bold; font-size:14px;"></p>
+       </div>
+       <div id="pw-panel" style="background:white; padding:40px; border-radius:10px; text-align:center; box-shadow: 0 10px 25px rgba(0,0,0,0.5); width: min(360px, 85vw); box-sizing: border-box;">
            <h2 style="margin-top: 0; color: #465414;">관리자 비밀번호 입력</h2>
            <input type="password" id="admin-pw" style="font-size:20px; padding:10px; margin:20px 0; width: 100%; box-sizing: border-box; text-align: center; border: 2px solid #ccc; border-radius: 5px; outline: none;" placeholder="비밀번호" onkeypress="if(event.key === 'Enter') checkPw()">
            <br>
@@ -63,6 +70,14 @@
 
     <div class="container">
         <h1>히브루11 관리자 모드</h1>
+        <div class="preview-banner" id="gh-banner" style="background:#eef5e4; border-color:#b8c494; color:#3a4510;">
+            <b>GitHub 저장 모드</b>예요. 저장을 누르면 사진과 글이 GitHub에 올라가고, <b>1~2분 뒤 hebrews11.org</b>에 모든 사람에게 보여요.
+            <button type="button" onclick="ghLogout()" style="float:right; background:#888; padding:3px 10px; font-size:12px;">로그아웃</button>
+        </div>
+        <div class="preview-banner" id="carry-banner" style="background:#fff0f0; border-color:#f2b8b5; color:#7a2420;">
+            이 브라우저에 <b>미리보기로 저장해 둔 내용</b>(사진 포함)을 불러왔어요. 아래 <b>저장</b>을 누르면 이 내용이 홈페이지에 올라가요.
+            <button type="button" onclick="discardCarry()" style="background:#999; padding:3px 10px; font-size:12px; margin-left:6px;">이 내용 버리고 홈페이지 내용으로 시작</button>
+        </div>
         <div class="preview-banner" id="preview-banner">
             지금은 <b>미리보기 모드</b>예요. 관리자 서버에 연결되지 않아서, 저장한 내용은 이 브라우저에서만 보여요.
             실제 홈페이지(hebrews11.org)의 관리자 모드에서 저장하면 모든 방문자에게 보여요.
@@ -114,6 +129,145 @@
         let currentData = {};
         let adminPassword = '';
         let previewMode = false;
+        let ghMode = false;
+        const GH = { owner: 'yesuno1', repo: 'hebrews11', branch: 'main', api: window.GH_API || 'https://api.github.com' };
+        const TOKEN_KEY = 'hebrews11_gh_token';
+        const IMG_MAP_KEY = 'hebrews11_img_paths';
+        let ghToken = '';
+
+        // GitHub Pages 주소에서 열렸는지 (서버 없이 GitHub에 바로 저장)
+        function isGitHubHost() {
+            const h = location.hostname;
+            return window.GH_FORCE === true || h === 'hebrews11.org' || h === 'www.hebrews11.org' || h.endsWith('.github.io');
+        }
+
+        // ---------- GitHub 연결 ----------
+        async function gh(path, opts = {}) {
+            const res = await fetch(GH.api + path, {
+                ...opts,
+                headers: {
+                    'Authorization': 'Bearer ' + ghToken,
+                    'Accept': opts.accept || 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    ...(opts.body ? { 'Content-Type': 'application/json' } : {})
+                }
+            });
+            if (!res.ok) {
+                const err = new Error('GitHub ' + res.status);
+                err.status = res.status;
+                try { err.detail = (await res.json()).message; } catch (e) {}
+                throw err;
+            }
+            return opts.raw ? res.text() : res.json();
+        }
+
+        function showGhPanel(msg) {
+            document.getElementById('pw-panel').style.display = 'none';
+            document.getElementById('gh-panel').style.display = 'block';
+            const er = document.getElementById('gh-error');
+            if (msg) { er.textContent = msg; er.style.display = 'block'; } else { er.style.display = 'none'; }
+        }
+
+        async function ghLogin(saved) {
+            const input = document.getElementById('gh-token');
+            ghToken = (saved || input.value || '').trim();
+            if (!ghToken) { showGhPanel('열쇠(토큰)를 붙여 넣어 주세요.'); return; }
+            try {
+                const repo = await gh(`/repos/${GH.owner}/${GH.repo}`);
+                if (repo.permissions && repo.permissions.push === false) {
+                    throw Object.assign(new Error('no push'), { status: 403 });
+                }
+                try { localStorage.setItem(TOKEN_KEY, ghToken); } catch (e) {}
+                ghMode = true;
+                document.getElementById('gh-banner').style.display = 'block';
+                openEditor();
+            } catch (e) {
+                try { localStorage.removeItem(TOKEN_KEY); } catch (x) {}
+                const why = e.status === 401 ? '열쇠가 맞지 않거나 기한이 지났어요. 새로 만들어 넣어 주세요.'
+                    : (e.status === 403 || e.status === 404) ? '이 열쇠로는 hebrews11 저장소를 고칠 수 없어요. 열쇠를 만들 때 hebrews11 저장소와 Contents 읽기·쓰기 권한을 골랐는지 확인해 주세요.'
+                    : '연결에 실패했어요. 인터넷 연결을 확인해 주세요.';
+                showGhPanel(why);
+            }
+        }
+
+        function ghLogout() {
+            try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+            location.reload();
+        }
+
+        async function ghLoadData() {
+            const text = await gh(`/repos/${GH.owner}/${GH.repo}/contents/data.json?ref=${GH.branch}`,
+                { accept: 'application/vnd.github.raw+json', raw: true });
+            return JSON.parse(text);
+        }
+
+        function discardCarry() {
+            try { localStorage.removeItem(PREVIEW_KEY); } catch (e) {}
+            document.getElementById('carry-banner').style.display = 'none';
+            loadData();
+        }
+
+        function loadImgMap() {
+            try { return JSON.parse(localStorage.getItem(IMG_MAP_KEY) || '{}'); } catch (e) { return {}; }
+        }
+        function saveImgMap(m) {
+            try { localStorage.setItem(IMG_MAP_KEY, JSON.stringify(m)); } catch (e) {}
+        }
+        function hashStr(s) {
+            let h = 0;
+            for (let i = 0; i < s.length; i += 7) h = (h * 31 + s.charCodeAt(i)) | 0;
+            return (h >>> 0).toString(36) + '-' + s.length.toString(36);
+        }
+
+        // 저장: 사진은 images/ 폴더 파일로, 글은 data.json으로 한 번에 올림
+        async function ghSave(setStatus) {
+            const map = loadImgMap();           // 사진 내용 → 이미 올린 파일 경로
+            const uploads = [];                 // 새로 올릴 사진들
+            const stamp = Date.now();
+            const copy = JSON.parse(JSON.stringify(currentData));
+
+            function swap(v) {
+                if (typeof v !== 'string' || !v.startsWith('data:image/')) return v;
+                const key = hashStr(v);
+                if (map[key]) return map[key];
+                const mime = v.slice(5, v.indexOf(';'));
+                const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'jpg';
+                const path = `images/${stamp}-${uploads.length + 1}.${ext}`;
+                uploads.push({ key, path, b64: v.slice(v.indexOf(',') + 1) });
+                map[key] = path;
+                return path;
+            }
+            (function walk(o) {
+                if (Array.isArray(o)) { o.forEach((v, i) => { o[i] = typeof v === 'object' && v ? (walk(v), v) : swap(v); }); }
+                else if (o && typeof o === 'object') { Object.keys(o).forEach(k => { const v = o[k]; o[k] = typeof v === 'object' && v ? (walk(v), v) : swap(v); }); }
+            })(copy);
+
+            const base = `/repos/${GH.owner}/${GH.repo}/git`;
+            setStatus('GitHub에 연결하는 중...');
+            const ref = await gh(`${base}/ref/heads/${GH.branch}`);
+            const parentSha = ref.object.sha;
+            const parent = await gh(`${base}/commits/${parentSha}`);
+
+            const tree = [];
+            for (let i = 0; i < uploads.length; i++) {
+                setStatus(`사진 올리는 중... (${i + 1}/${uploads.length})`);
+                const blob = await gh(`${base}/blobs`, { method: 'POST', body: JSON.stringify({ content: uploads[i].b64, encoding: 'base64' }) });
+                tree.push({ path: uploads[i].path, mode: '100644', type: 'blob', sha: blob.sha });
+            }
+            setStatus('글 내용 저장하는 중...');
+            const dataBlob = await gh(`${base}/blobs`, { method: 'POST', body: JSON.stringify({ content: JSON.stringify(copy, null, 2) + '\n', encoding: 'utf-8' }) });
+            tree.push({ path: 'data.json', mode: '100644', type: 'blob', sha: dataBlob.sha });
+
+            const newTree = await gh(`${base}/trees`, { method: 'POST', body: JSON.stringify({ base_tree: parent.tree.sha, tree }) });
+            const commit = await gh(`${base}/commits`, { method: 'POST', body: JSON.stringify({
+                message: `관리자 모드에서 내용 수정 (사진 ${uploads.length}장)`, tree: newTree.sha, parents: [parentSha] }) });
+            await gh(`${base}/refs/heads/${GH.branch}`, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha }) });
+
+            saveImgMap(map);
+            try { localStorage.removeItem(PREVIEW_KEY); } catch (e) {}
+            document.getElementById('carry-banner').style.display = 'none';
+            return uploads.length;
+        }
 
         function esc(v) {
             return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -135,6 +289,8 @@
                 openEditor();
             } else if (response && (response.status === 401 || response.status === 403)) {
                 document.getElementById('pw-error').style.display = 'block';
+            } else if (isGitHubHost()) {
+                showGhPanel();
             } else {
                 // 관리자 서버가 없는 곳(내 컴퓨터, 미리보기 페이지)에서는 미리보기 모드로 열기
                 previewMode = true;
@@ -151,7 +307,16 @@
         async function loadData() {
             try {
                 let data = null;
-                if (previewMode) {
+                if (ghMode) {
+                    let carried = null;
+                    try { carried = JSON.parse(localStorage.getItem(PREVIEW_KEY) || 'null'); } catch (e) { carried = null; }
+                    if (carried) {
+                        data = carried;
+                        document.getElementById('carry-banner').style.display = 'block';
+                    } else {
+                        data = await ghLoadData();
+                    }
+                } else if (previewMode) {
                     try { data = JSON.parse(localStorage.getItem(PREVIEW_KEY) || 'null'); } catch (e) { data = null; }
                     if (!data) data = await window.loadSiteData();
                 } else {
@@ -461,6 +626,26 @@
             // 예전 화면과도 맞도록 대표 사진을 image에도 넣어 둠
             currentData.news_items.forEach(n => { n.image = (n.images && n.images[0]) || ''; });
 
+            if (ghMode) {
+                const btn = document.querySelector('.save-btn');
+                const label = btn.textContent;
+                btn.disabled = true;
+                try {
+                    const n = await ghSave(t => { btn.textContent = t; });
+                    btn.textContent = label;
+                    showToast(`저장했어요!${n ? ` (새 사진 ${n}장)` : ''} 1~2분 뒤 hebrews11.org에 반영돼요.`);
+                } catch (e) {
+                    console.error('GitHub 저장 실패:', e);
+                    btn.textContent = label;
+                    showToast(e.status === 401 ? '열쇠(토큰)가 만료됐어요. 로그아웃 후 새 열쇠로 다시 로그인해 주세요.'
+                        : e.status === 409 || e.status === 422 ? '다른 곳에서 먼저 저장했어요. 새로고침 후 다시 저장해 주세요.'
+                        : '저장에 실패했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.');
+                } finally {
+                    btn.disabled = false;
+                }
+                return;
+            }
+
             if (previewMode) {
                 try {
                     localStorage.setItem(PREVIEW_KEY, JSON.stringify(currentData));
@@ -488,6 +673,15 @@
                 showToast('저장 중 오류가 발생했습니다. 인터넷 연결을 확인해 주세요.');
             }
         }
+
+        // GitHub Pages 주소에서는 비밀번호 대신 열쇠(토큰) 로그인 화면을 바로 보여 줌
+        document.addEventListener('DOMContentLoaded', () => {
+            if (!isGitHubHost()) return;
+            let saved = '';
+            try { saved = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) {}
+            if (saved) { document.getElementById('gh-token').value = ''; ghLogin(saved); }
+            else showGhPanel();
+        });
 
         function showToast(msg) {
             const toast = document.getElementById("toast");

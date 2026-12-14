@@ -31,7 +31,8 @@ window.loadSiteData = async function () {
         if (saved) return saved;
     } catch (e) { /* 다음 방법으로 */ }
     try {
-        const res = await fetch('data.json');
+        // 관리자 모드에서 저장한 최신 내용을 바로 보이도록 매번 새로 받아 옴
+        const res = await fetch('data.json?v=' + Date.now(), { cache: 'no-store' });
         if (res.ok) return await res.json();
     } catch (e) { /* 다음 방법으로 */ }
     return window.SITE_DATA || null;
