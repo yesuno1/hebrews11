@@ -210,7 +210,10 @@
                 document.getElementById('pass-setup').style.display = 'block';
                 openEditor();
             } catch (e) {
-                try { localStorage.removeItem(TOKEN_KEY); } catch (x) {}
+                // 열쇠가 정말 틀렸을 때만 지우고, 인터넷이 잠깐 끊긴 경우에는 기억해 둔 열쇠를 남겨 둠
+                if (e.status === 401 || e.status === 403 || e.status === 404) {
+                    try { localStorage.removeItem(TOKEN_KEY); } catch (x) {}
+                }
                 const why = e.status === 401 ? '열쇠가 맞지 않거나 기한이 지났어요. 새로 만들어 넣어 주세요.'
                     : (e.status === 403 || e.status === 404) ? '이 열쇠로는 hebrews11 저장소를 고칠 수 없어요. 열쇠를 만들 때 hebrews11 저장소와 Contents 읽기·쓰기 권한을 골랐는지 확인해 주세요.'
                     : '연결에 실패했어요. 인터넷 연결을 확인해 주세요.';
